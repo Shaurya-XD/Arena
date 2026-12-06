@@ -4,6 +4,7 @@ import cors from "cors";
 import pool from "./db/pool.js";
 
 import authRoutes from "./routes/auth.routes.js";
+import problemsRoutes from "./routes/problems.routes.js";
 import { errorHandler } from "./middleware/error.middleware.js";
 import { sessionMiddleware } from "./config/session.js";
 
@@ -59,6 +60,7 @@ app.use(sessionMiddleware);
 
 // Application routes
 app.use("/api/auth", authRoutes);
+app.use("/api/problems", problemsRoutes);
 
 // Handle unknown routes
 app.use((req, res) => {
