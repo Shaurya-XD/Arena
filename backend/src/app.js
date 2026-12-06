@@ -1,14 +1,20 @@
+import "dotenv/config";
 import express from "express";
-import pool from "./db/pool.js";
 import cors from "cors";
+import pool from "./db/pool.js";
+
+import authRoutes from "./routes/auth.routes.js";
+import { errorHandler } from "./middleware/error.middleware.js";
+import { sessionMiddleware } from "./config/session.js";
 
 const app = express();
 
-// Middlewares
+// Global middleware
 app.use(cors({
     origin: process.env.FRONTEND_URL,
     credentials: true
 }));
+
 app.use(express.json({ limit: "256kb" }));
 
 // Root route
@@ -35,8 +41,12 @@ app.get("/api/health/db", async (req, res) => {
             status: "ok",
             database: "connected"
         });
+
     } catch (error) {
-        console.error("Database health check failed:", error.message);
+        console.error(
+            "Database health check failed:",
+            error.message
+        );
 
         res.status(503).json({
             status: "error",
@@ -45,11 +55,19 @@ app.get("/api/health/db", async (req, res) => {
     }
 });
 
+app.use(sessionMiddleware);
+
+// Application routes
+app.use("/api/auth", authRoutes);
+
 // Handle unknown routes
 app.use((req, res) => {
     res.status(404).json({
         message: "Route not found"
     });
 });
+
+// Global error handler
+app.use(errorHandler);
 
 export default app;
