@@ -1,5 +1,6 @@
 import { runDocker } from "./docker.mjs";
 import { randomUUID } from "node:crypto";
+import { lstat } from "node:fs/promises";
 
 export class CompilationError extends Error {
     constructor(diagnostics, cause) {
@@ -10,6 +11,12 @@ export class CompilationError extends Error {
 }
 
 export const compileCpp = async ({ sourcePath, artifactVolume }) => {
+    const source = await lstat(sourcePath);
+
+    if (!source.isFile()) {
+        throw new Error("C++ source path must point to a regular file");
+    }
+
     const { stdout } = await runDocker([
         "create", // creates a container without starting it
         "--network", "none", // disables external network connectivity for the container

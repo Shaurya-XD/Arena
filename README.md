@@ -1,12 +1,14 @@
 # Arena
 
-Arena is a backend-focused online judge for competitive programming. The first release targets C++17. Users can browse published problems and their sample cases. The standalone judge worker can compile C++17 and run test cases in restricted Docker containers. In the planned submission flow, the worker will process queued submissions and record verdicts.
+Arena is a backend-focused online judge for competitive programming. The first release targets C++17. Users can browse published problems and their sample cases. The standalone judge compiles C++17, runs test cases in restricted Docker containers, and returns a submission verdict. The next milestone connects that judge to a submission queue.
 
 ## Project Status
 
-The project foundation, authentication, problem management, and standalone code execution engine are implemented. Users can register, sign in, view their account, and sign out. Admins can create draft problems, register test files, and publish problems once their test files are ready. Public endpoints expose published problems and their sample cases.
+The project foundation, authentication, problem management, code execution engine, and verdict engine are implemented. Users can register, sign in, view their account, and sign out. Admins can create draft problems, register test files, and publish problems once their test files are ready. Public endpoints expose published problems and their sample cases.
 
-The execution engine compiles once, runs each test in a fresh container, and reports stdout, stderr, exit status, and resource-limit outcomes. Local checks use trusted fixtures. The next module is **M05 — Judging and Verdict Engine**.
+The judge compiles once, runs each case in a fresh container, and compares whitespace-separated output tokens in order. It stops at the first failing case and reports its position. It returns `AC`, `WA`, `CE`, `RE`, `TLE`, `MLE`, or `OLE`. Infrastructure errors propagate to the caller so the future queue worker can apply its retry policy.
+
+The next module is **M06 — Submission Queue and Judge Worker**.
 
 ## Tech Stack
 
@@ -25,7 +27,7 @@ The execution engine compiles once, runs each test in a fresh container, and rep
 Arena/
 ├── backend/            # Express API, migrations, and tests
 ├── frontend/           # React application
-├── judge-worker/       # C++ compilation, test execution, and Docker lifecycle
+├── judge-worker/       # C++ runner, submission judge, and verdict tests
 ├── docker/             # Compiler image and trusted C++ fixtures
 ├── docs/               # Project documentation
 ├── .env.example        # Local PostgreSQL container settings
@@ -53,7 +55,7 @@ In `backend/.env`, set `FRONTEND_URL=http://localhost:5173` for the default Vite
 node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
 ```
 
-Set `SESSION_SECRET` in `backend/.env` to the generated value. Keep the real `.env` files local and commit only the `.env.example` files.
+Set `SESSION_SECRET` in `backend/.env` to the generated value. Version the `.env.example` templates and keep the populated `.env` files local.
 
 ### 2. Configure private test data
 
@@ -149,7 +151,7 @@ A fresh database starts with an empty problem list. To add a problem, use a loca
 
 Once published, the problem appears in the public list and its detail page is available by slug. Test case registration is available while the problem is a draft.
 
-## Running the C++ Worker
+## Running the C++ Judge
 
 Run this example from the repository root in PowerShell with Docker configured for Linux containers. It uses the trusted `sum.cpp` fixture and runs independently of PostgreSQL and the web API.
 
@@ -158,37 +160,47 @@ docker build -t arena-cpp-compiler:dev .\docker\cpp-compiler
 
 @'
 import { resolve } from "node:path";
-import { withCompiledCppArtifact } from "./judge-worker/src/compile-cpp.mjs";
-import { runCppTest } from "./judge-worker/src/run-cpp-test.mjs";
+import { judgeCppSubmission } from "./judge-worker/src/judge-cpp-submission.mjs";
 
-const result = await withCompiledCppArtifact(
-    resolve("docker/fixtures/sum.cpp"),
-    (artifactVolume) => runCppTest({ artifactVolume, input: "3 5\n" })
-);
+const result = await judgeCppSubmission({
+    sourcePath: resolve("docker/fixtures/sum.cpp"),
+    testCases: [
+        { position: 1, input: "3 5\n", expectedOutput: "8\n" },
+        { position: 2, input: "2 4\n", expectedOutput: "6\n" }
+    ]
+});
 
-console.log(JSON.stringify({ exitCode: result.exitCode, stdout: result.stdout }));
+console.log(JSON.stringify(result));
 '@ | node --input-type=module
 ```
 
-Expected output:
+Expected output is:
 
 ```json
-{"exitCode":0,"stdout":"8\n"}
+{"verdict":"AC","failedTestPosition":null}
 ```
 
-The compiler writes the binary into a temporary Docker volume. Each test starts a fresh non-root container with external networking disabled, a read-only root filesystem, and a read-only artifact mount. The worker sends one test's input through stdin and captures stdout and stderr outside the container. It removes each container after its run and removes the artifact volume when the compiled binary is no longer needed.
+The compiler writes the binary into a temporary Docker volume. Each test starts a fresh non-root container with external networking disabled, a read-only root filesystem, and a read-only artifact mount. The worker sends one case's input through stdin and compares its stdout with the expected output outside the container. It removes each container after its run and removes the artifact volume when judging finishes.
 
 ## Tests
 
-Run the automated validator tests from `backend/`.
+Run the authentication validator tests from `backend/`.
 
 ```bash
 npm test
 ```
 
-The automated tests cover registration and login input validation. Local API and database checks also verified session rotation and logout, role enforcement, problem and test case constraints, draft visibility, duplicate handling, and rejection of publishing when a registered file is missing.
+Run the verdict unit tests from the repository root.
 
-Local Docker regression checks with trusted C++ fixtures verified successful and nonzero exits, wall-clock timeout, the 256 KiB per-stream output cap, memory-limit detection, and compiler diagnostics.
+```powershell
+node --test .\judge-worker\tests\verdict.test.mjs
+```
+
+The unit tests cover execution failure mapping, token comparison, and precedence when a failed run produces matching output. They run without Docker.
+
+Local API and database checks verified session rotation and logout, role enforcement, problem and test case constraints, draft visibility, duplicate handling, and rejection of publishing when a registered file is missing.
+
+Local Docker checks with trusted C++ fixtures verified all seven verdicts and that judging stops at the first failing case. Runner checks also verified the wall-clock timeout, the 256 KiB per-stream output cap, memory-limit detection, and compiler diagnostics.
 
 ## Development Roadmap
 
@@ -196,7 +208,7 @@ Local Docker regression checks with trusted C++ fixtures verified successful and
 - [x] M02 — Authentication and Authorization
 - [x] M03 — Problem and Test Case Management
 - [x] M04 — Code Execution Engine
-- [ ] M05 — Judging and Verdict Engine
+- [x] M05 — Judging and Verdict Engine
 - [ ] M06 — Submission Queue and Judge Worker
 - [ ] M07 — Frontend Integration
 - [ ] M08 — Testing and Deployment
