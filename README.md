@@ -1,12 +1,12 @@
 # Arena
 
-Arena is a backend-focused online judge for competitive programming. The first release targets C++17. Users can browse published problems and their sample cases. In the planned submission flow, a separate judge worker will compile and run submitted code against hidden tests in restricted Docker environments and record a verdict.
+Arena is a backend-focused online judge for competitive programming. The first release targets C++17. Users can browse published problems and their sample cases. The standalone judge worker can compile C++17 and run test cases in restricted Docker containers. In the planned submission flow, the worker will process queued submissions and record verdicts.
 
 ## Project Status
 
-The project foundation, authentication, and problem management are implemented. Users can register, sign in, view their account, and sign out. Admins can create draft problems, register test files, and publish problems once their test files are ready. Public endpoints expose published problems and their sample cases.
+The project foundation, authentication, problem management, and standalone code execution engine are implemented. Users can register, sign in, view their account, and sign out. Admins can create draft problems, register test files, and publish problems once their test files are ready. Public endpoints expose published problems and their sample cases.
 
-The next module is M04 — Code Execution Engine.
+The execution engine compiles once, runs each test in a fresh container, and reports stdout, stderr, exit status, and resource-limit outcomes. Local checks use trusted fixtures. The next module is **M05 — Judging and Verdict Engine**.
 
 ## Tech Stack
 
@@ -16,8 +16,8 @@ The next module is M04 — Code Execution Engine.
 | Backend | Node.js, Express, JavaScript ES modules |
 | Database | PostgreSQL 16, `pg`, SQL migrations with `node-pg-migrate` |
 | Authentication | Argon2id, `express-session`, `connect-pg-simple` |
-| Testing | Node.js built-in test runner |
-| Judge execution | C++17 submissions in restricted Docker environments on Linux, planned |
+| Testing | Node.js built-in test runner and local Docker fixtures |
+| Judge execution | Node.js worker, GCC with C++17, and Linux containers on Docker |
 
 ## Project Structure
 
@@ -25,8 +25,8 @@ The next module is M04 — Code Execution Engine.
 Arena/
 ├── backend/            # Express API, migrations, and tests
 ├── frontend/           # React application
-├── judge-worker/       # Planned submission-processing worker
-├── docker/             # Planned judge execution environments
+├── judge-worker/       # C++ compilation, test execution, and Docker lifecycle
+├── docker/             # Compiler image and trusted C++ fixtures
 ├── docs/               # Project documentation
 ├── .env.example        # Local PostgreSQL container settings
 ├── docker-compose.yml  # Local PostgreSQL service
@@ -37,7 +37,7 @@ Arena/
 
 - Node.js 24 LTS and npm
 - Git
-- Docker with Docker Compose
+- Docker with Docker Compose and Linux container support
 
 ## Local Setup
 
@@ -57,7 +57,7 @@ Set `SESSION_SECRET` in `backend/.env` to the generated value. Keep the real `.e
 
 ### 2. Configure private test data
 
-Set `PROBLEM_DATA_ROOT` in `backend/.env` to an absolute path outside the repository and the frontend's public directory. For example, a Windows setup can use:
+Set `PROBLEM_DATA_ROOT` in `backend/.env` to an absolute path outside the repository and the frontend's public directory. A Windows setup can use this example.
 
 ```dotenv
 PROBLEM_DATA_ROOT=D:/Online_Judge/Arena-data
@@ -101,7 +101,7 @@ The migrations create the `users`, `session`, `problems`, and `test_cases` table
 
 ### 5. Start the frontend
 
-Open a separate terminal at the project root and run:
+Open a separate terminal at the project root and run the following.
 
 ```bash
 cd frontend
@@ -149,6 +149,35 @@ A fresh database starts with an empty problem list. To add a problem, use a loca
 
 Once published, the problem appears in the public list and its detail page is available by slug. Test case registration is available while the problem is a draft.
 
+## Running the C++ Worker
+
+Run this example from the repository root in PowerShell with Docker configured for Linux containers. It uses the trusted `sum.cpp` fixture and runs independently of PostgreSQL and the web API.
+
+```powershell
+docker build -t arena-cpp-compiler:dev .\docker\cpp-compiler
+
+@'
+import { resolve } from "node:path";
+import { withCompiledCppArtifact } from "./judge-worker/src/compile-cpp.mjs";
+import { runCppTest } from "./judge-worker/src/run-cpp-test.mjs";
+
+const result = await withCompiledCppArtifact(
+    resolve("docker/fixtures/sum.cpp"),
+    (artifactVolume) => runCppTest({ artifactVolume, input: "3 5\n" })
+);
+
+console.log(JSON.stringify({ exitCode: result.exitCode, stdout: result.stdout }));
+'@ | node --input-type=module
+```
+
+Expected output:
+
+```json
+{"exitCode":0,"stdout":"8\n"}
+```
+
+The compiler writes the binary into a temporary Docker volume. Each test starts a fresh non-root container with external networking disabled, a read-only root filesystem, and a read-only artifact mount. The worker sends one test's input through stdin and captures stdout and stderr outside the container. It removes each container after its run and removes the artifact volume when the compiled binary is no longer needed.
+
 ## Tests
 
 Run the automated validator tests from `backend/`.
@@ -159,12 +188,14 @@ npm test
 
 The automated tests cover registration and login input validation. Local API and database checks also verified session rotation and logout, role enforcement, problem and test case constraints, draft visibility, duplicate handling, and rejection of publishing when a registered file is missing.
 
+Local Docker regression checks with trusted C++ fixtures verified successful and nonzero exits, wall-clock timeout, the 256 KiB per-stream output cap, memory-limit detection, and compiler diagnostics.
+
 ## Development Roadmap
 
 - [x] M01 — Project Foundation
 - [x] M02 — Authentication and Authorization
 - [x] M03 — Problem and Test Case Management
-- [ ] M04 — Code Execution Engine
+- [x] M04 — Code Execution Engine
 - [ ] M05 — Judging and Verdict Engine
 - [ ] M06 — Submission Queue and Judge Worker
 - [ ] M07 — Frontend Integration
