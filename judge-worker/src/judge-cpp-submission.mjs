@@ -6,7 +6,8 @@ export const judgeCppSubmission = async ({
     sourcePath,
     testCases,
     timeLimitMs,
-    memoryLimitMb
+    memoryLimitMb,
+    loadTestCase = (testCase) => testCase
 }) => {
     if (testCases.length === 0) {
         throw new Error("At least one test case is required");
@@ -14,7 +15,10 @@ export const judgeCppSubmission = async ({
 
     try {
         return await withCompiledCppArtifact(sourcePath, async (artifactVolume) => {
-            for (const testCase of testCases) {
+            const testResults = [];
+
+            for (const caseDefinition of testCases) {
+                const testCase = await loadTestCase(caseDefinition);
                 const result = await runCppTest({
                     artifactVolume,
                     input: testCase.input,
@@ -23,25 +27,29 @@ export const judgeCppSubmission = async ({
                 });
 
                 const verdict = getTestVerdict(result, testCase.expectedOutput);
+                testResults.push({ position: testCase.position, verdict });
 
                 if (verdict !== "AC") {
-                    return { verdict, failedTestPosition: testCase.position };
+                    return {
+                        verdict,
+                        failedTestPosition: testCase.position,
+                        testResults
+                    };
                 }
             }
 
-            return { verdict: "AC", failedTestPosition: null };
+            return { verdict: "AC", failedTestPosition: null, testResults };
         });
-        
     } catch (error) {
         if (error instanceof CompilationError) {
             return {
                 verdict: "CE",
                 failedTestPosition: null,
-                compilerDiagnostics: error.diagnostics
+                compilerDiagnostics: error.diagnostics,
+                testResults: []
             };
         }
 
         throw error;
     }
-
 };

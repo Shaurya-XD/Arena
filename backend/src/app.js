@@ -7,6 +7,7 @@ import authRoutes from "./routes/auth.routes.js";
 import problemsRoutes from "./routes/problems.routes.js";
 import { errorHandler } from "./middleware/error.middleware.js";
 import { sessionMiddleware } from "./config/session.js";
+import submissionsRoutes from "./routes/submissions.routes.js";
 
 const app = express();
 
@@ -57,6 +58,8 @@ app.get("/api/health/db", async (req, res) => {
 });
 
 app.use(sessionMiddleware);
+
+app.use("/api/submissions", submissionsRoutes);
 
 // Application routes
 app.use("/api/auth", authRoutes);

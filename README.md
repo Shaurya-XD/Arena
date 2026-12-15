@@ -1,14 +1,14 @@
 # Arena
 
-Arena is a backend-focused online judge for competitive programming. The first release targets C++17. Users can browse published problems and their sample cases. The standalone judge compiles C++17, runs test cases in restricted Docker containers, and returns a submission verdict. The next milestone connects that judge to a submission queue.
+Arena is a backend-focused online judge for competitive programming. The first release targets C++17. Users can browse published problems, submit source code, and poll for a verdict. A separate worker claims jobs from PostgreSQL and judges them against private test cases in restricted Docker containers.
 
 ## Project Status
 
-The project foundation, authentication, problem management, code execution engine, and verdict engine are implemented. Users can register, sign in, view their account, and sign out. Admins can create draft problems, register test files, and publish problems once their test files are ready. Public endpoints expose published problems and their sample cases.
+The project foundation, authentication, problem management, code execution, verdict engine, and submission queue are implemented. Admins can create drafts, register test files, and publish problems. Signed-in users can submit C++17 for published problems, and submission status is available to the owner and admins.
 
-The judge compiles once, runs each case in a fresh container, and compares whitespace-separated output tokens in order. It stops at the first failing case and reports its position. It returns `AC`, `WA`, `CE`, `RE`, `TLE`, `MLE`, or `OLE`. Infrastructure errors propagate to the caller so the future queue worker can apply its retry policy.
+The judge compiles once, runs each case in a fresh container, and compares whitespace-separated output tokens in order. It stops at the first failing case and reports its position. The worker saves the final verdict and the results of the cases it ran together.
 
-The next module is **M06 — Submission Queue and Judge Worker**.
+The next module is **M07 — Frontend Integration**.
 
 ## Tech Stack
 
@@ -16,7 +16,7 @@ The next module is **M06 — Submission Queue and Judge Worker**.
 |---|---|
 | Frontend | React, JavaScript, Vite, Tailwind CSS, Axios |
 | Backend | Node.js, Express, JavaScript ES modules |
-| Database | PostgreSQL 16, `pg`, SQL migrations with `node-pg-migrate` |
+| Database and queue | PostgreSQL 16, `pg`, SQL migrations with `node-pg-migrate` |
 | Authentication | Argon2id, `express-session`, `connect-pg-simple` |
 | Testing | Node.js built-in test runner and local Docker fixtures |
 | Judge execution | Node.js worker, GCC with C++17, and Linux containers on Docker |
@@ -27,7 +27,7 @@ The next module is **M06 — Submission Queue and Judge Worker**.
 Arena/
 ├── backend/            # Express API, migrations, and tests
 ├── frontend/           # React application
-├── judge-worker/       # C++ runner, submission judge, and verdict tests
+├── judge-worker/       # Queue polling, compilation, execution, and verdict tests
 ├── docker/             # Compiler image and trusted C++ fixtures
 ├── docs/               # Project documentation
 ├── .env.example        # Local PostgreSQL container settings
@@ -76,7 +76,7 @@ Arena-data/
     └── hidden-1.out
 ```
 
-PostgreSQL stores the filenames and sample flags. The files hold the actual inputs and expected outputs. The public detail endpoint reads and returns only the files for cases marked as samples.
+PostgreSQL stores the filenames and sample flags. The files hold the inputs and expected outputs. The public detail endpoint returns only sample cases. The worker reads the full test set from this directory.
 
 ### 3. Start PostgreSQL
 
@@ -99,9 +99,22 @@ npm run migrate:up
 npm run dev
 ```
 
-The migrations create the `users`, `session`, `problems`, and `test_cases` tables. Check the API's database connection at `http://localhost:4000/api/health/db`.
+The migrations create the `users`, `session`, `problems`, `test_cases`, `submissions`, and `submission_results` tables. Check database connectivity at `http://localhost:4000/api/health/db`.
 
-### 5. Start the frontend
+### 5. Build and start the judge worker
+
+Open a separate terminal at the project root and run the following.
+
+```powershell
+docker build -t arena-cpp-compiler:dev .\docker\cpp-compiler
+
+cd backend
+node ..\judge-worker\src\worker.mjs
+```
+
+Starting from `backend/` loads that directory's `.env`, including the database configuration and `PROBLEM_DATA_ROOT`. Look for `Arena worker <id> started`. The API and worker run in separate processes. Press `Ctrl+C` in the worker terminal to stop it.
+
+### 6. Start the frontend
 
 Open a separate terminal at the project root and run the following.
 
@@ -111,7 +124,7 @@ npm ci
 npm run dev
 ```
 
-Open `http://localhost:5173`. The current frontend provides a system health screen for checking connectivity to the API and database.
+Open `http://localhost:5173`. The current frontend provides a system health screen for checking connectivity to the API and database. The submission flow is available through the API.
 
 ## Local Services
 
@@ -137,6 +150,8 @@ Open `http://localhost:5173`. The current frontend provides a system health scre
 | `POST` | `/api/problems` | Create a draft problem as an admin |
 | `POST` | `/api/problems/:slug/test-cases` | Register test filenames on a draft as an admin |
 | `POST` | `/api/problems/:slug/publish` | Verify the registered files and publish the draft as an admin |
+| `POST` | `/api/submissions` | Queue a C++17 submission for a published problem as a signed-in user |
+| `GET` | `/api/submissions/:id` | Return the submission status and verdict to the owner or an admin |
 
 Protected requests use the `arena.sid` cookie. The API stores session data in PostgreSQL and reads the user's current role from the database on protected requests.
 
@@ -144,20 +159,28 @@ Protected requests use the `arena.sid` cookie. The API stores session data in Po
 
 A fresh database starts with an empty problem list. To add a problem, use a local account with the `admin` role.
 
-1. Create a draft with `POST /api/problems`.
+1. Create a draft with `POST /api/problems`. Set a positive time limit in milliseconds and a memory limit of at least 6 MiB.
 2. Place its input and expected output files under `PROBLEM_DATA_ROOT/<slug>/`.
-3. Register each pair of filenames and its test position through `POST /api/problems/:slug/test-cases`. Set `is_sample` to `true` for cases you want to show publicly. It defaults to `false`.
+3. Register each pair of filenames and its test position through `POST /api/problems/:slug/test-cases`. Set `is_sample` to `true` to show a case publicly. It defaults to `false`.
 4. Publish with `POST /api/problems/:slug/publish`. Publishing requires at least one registered case and readable input and output files for every registered case.
 
 Once published, the problem appears in the public list and its detail page is available by slug. Test case registration is available while the problem is a draft.
 
-## Running the C++ Judge
+## Submission Queue
 
-Run this example from the repository root in PowerShell with Docker configured for Linux containers. It uses the trusted `sum.cpp` fixture and runs independently of PostgreSQL and the web API.
+Send `problem_slug` and `source_code` to `POST /api/submissions`. The optional `language` field defaults to `cpp17`. The API associates the submission with the signed-in account and returns `201 Created` with a submission ID and an initial `QUEUED` status. Poll `GET /api/submissions/:id` for the result.
+
+A submission moves through `QUEUED`, `JUDGING`, and `FINISHED`. The worker polls PostgreSQL and claims one job at a time using `FOR UPDATE SKIP LOCKED`. Partial indexes support the claim query and the search for expired leases.
+
+A claim grants a 30-second lease. The worker renews it while judging, and a subsequent poll can recover a job after its lease expires. Arena allows three total attempts. If the final attempt expires, the worker records `SE` for System Error.
+
+Only the worker holding the current, unexpired attempt can save a verdict. PostgreSQL saves the final verdict and the per-test results in one statement. The public result endpoint returns the overall status and verdict, including the first failing test position when applicable.
+
+## Running the C++ Judge Directly
+
+Run this example from the repository root in PowerShell with Docker configured for Linux containers. Build the compiler image as shown in Local Setup. This example uses the trusted `sum.cpp` fixture and runs independently of PostgreSQL and the web API.
 
 ```powershell
-docker build -t arena-cpp-compiler:dev .\docker\cpp-compiler
-
 @'
 import { resolve } from "node:path";
 import { judgeCppSubmission } from "./judge-worker/src/judge-cpp-submission.mjs";
@@ -174,10 +197,10 @@ console.log(JSON.stringify(result));
 '@ | node --input-type=module
 ```
 
-Expected output is:
+Expected output:
 
 ```json
-{"verdict":"AC","failedTestPosition":null}
+{"verdict":"AC","failedTestPosition":null,"testResults":[{"position":1,"verdict":"AC"},{"position":2,"verdict":"AC"}]}
 ```
 
 The compiler writes the binary into a temporary Docker volume. Each test starts a fresh non-root container with external networking disabled, a read-only root filesystem, and a read-only artifact mount. The worker sends one case's input through stdin and compares its stdout with the expected output outside the container. It removes each container after its run and removes the artifact volume when judging finishes.
@@ -196,11 +219,11 @@ Run the verdict unit tests from the repository root.
 node --test .\judge-worker\tests\verdict.test.mjs
 ```
 
-The unit tests cover execution failure mapping, token comparison, and precedence when a failed run produces matching output. They run without Docker.
+The verdict unit tests cover execution failure mapping, token comparison, and precedence when a failed run produces matching output. They run without Docker.
 
-Local API and database checks verified session rotation and logout, role enforcement, problem and test case constraints, draft visibility, duplicate handling, and rejection of publishing when a registered file is missing.
+Local API and database checks covered authentication, role and ownership enforcement, problem visibility, duplicate handling, and rejection of publishing when a registered file is missing.
 
-Local Docker checks with trusted C++ fixtures verified all seven verdicts and that judging stops at the first failing case. Runner checks also verified the wall-clock timeout, the 256 KiB per-stream output cap, memory-limit detection, and compiler diagnostics.
+Local Docker and queue checks verified all seven judge verdicts (`AC`, `WA`, `CE`, `RE`, `TLE`, `MLE`, and `OLE`), the authenticated submit-and-poll flow, competing claims, lease renewal, recovery after an abandoned claim, rejection of stale attempts, and atomic persistence of the final verdict and per-test results. `EXPLAIN` confirmed that the claim and recovery queries can use their intended partial indexes.
 
 ## Development Roadmap
 
@@ -209,6 +232,6 @@ Local Docker checks with trusted C++ fixtures verified all seven verdicts and th
 - [x] M03 — Problem and Test Case Management
 - [x] M04 — Code Execution Engine
 - [x] M05 — Judging and Verdict Engine
-- [ ] M06 — Submission Queue and Judge Worker
+- [x] M06 — Submission Queue and Judge Worker
 - [ ] M07 — Frontend Integration
 - [ ] M08 — Testing and Deployment

@@ -8,7 +8,7 @@ export const createProblemSchema = z.strictObject({
         { message: "Problem statement is required" }
     ),
     time_limit_ms: z.number().int().min(1).max(2_147_483_647),
-    memory_limit_mb: z.number().int().min(1).max(2_147_483_647)
+    memory_limit_mb: z.number().int().min(6).max(2_147_483_647)
 });
 
 export const createTestCaseSchema = z.strictObject({
