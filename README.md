@@ -1,14 +1,14 @@
 # Arena
 
-Arena is a backend-focused online judge for competitive programming. The first release targets C++17. Users can browse published problems, submit source code, and poll for a verdict. A separate worker claims jobs from PostgreSQL and judges them against private test cases in restricted Docker containers.
+Arena is an online judge for competitive programming. The first release targets C++17. From the browser, users can create an account, browse published problems, submit code, and view verdicts. A separate worker claims jobs from PostgreSQL and judges them against private test cases in restricted Docker containers.
 
 ## Project Status
 
-The project foundation, authentication, problem management, code execution, verdict engine, and submission queue are implemented. Admins can create drafts, register test files, and publish problems. Signed-in users can submit C++17 for published problems, and submission status is available to the owner and admins.
+The browser submission flow is implemented. Users can register, sign in, browse problem statements and samples, submit C++17 code, follow a submission until it finishes, and reopen results from their recent history. Arena restores the signed-in session after a refresh and invalidates it on sign-out.
 
-The judge compiles once, runs each case in a fresh container, and compares whitespace-separated output tokens in order. It stops at the first failing case and reports its position. The worker saves the final verdict and the results of the cases it ran together.
+Admins can create drafts, register test files, and publish problems through the API. The judge compiles once, runs each case in a fresh container, and compares whitespace-separated output tokens in order. It stops at the first failing case and reports its position. The worker saves the final verdict and the results of the cases it ran together.
 
-The next module is **M07 — Frontend Integration**.
+The next module is **M08 — Testing and Deployment**.
 
 ## Tech Stack
 
@@ -18,7 +18,7 @@ The next module is **M07 — Frontend Integration**.
 | Backend | Node.js, Express, JavaScript ES modules |
 | Database and queue | PostgreSQL 16, `pg`, SQL migrations with `node-pg-migrate` |
 | Authentication | Argon2id, `express-session`, `connect-pg-simple` |
-| Testing | Node.js built-in test runner and local Docker fixtures |
+| Testing | Node.js built-in test runner, local Docker fixtures, and browser checks |
 | Judge execution | Node.js worker, GCC with C++17, and Linux containers on Docker |
 
 ## Project Structure
@@ -26,7 +26,7 @@ The next module is **M07 — Frontend Integration**.
 ```text
 Arena/
 ├── backend/            # Express API, migrations, and tests
-├── frontend/           # React application
+├── frontend/           # React app for accounts, problems, and submissions
 ├── judge-worker/       # Queue polling, compilation, execution, and verdict tests
 ├── docker/             # Compiler image and trusted C++ fixtures
 ├── docs/               # Project documentation
@@ -49,7 +49,9 @@ Copy `.env.example` to `.env` in the project root, `backend/`, and `frontend/`.
 
 Use the same PostgreSQL database name, username, and password in the root and backend configuration. Set the backend's `PGPORT` to the host port published by Compose, which defaults to `5433`.
 
-In `backend/.env`, set `FRONTEND_URL=http://localhost:5173` for the default Vite development server. Generate a session secret with this command.
+In `backend/.env`, set `FRONTEND_URL=http://localhost:5173`. In `frontend/.env`, set `VITE_API_URL=http://localhost:4000/api`. Use `localhost` consistently for the frontend and API when testing browser sessions.
+
+Generate a session secret with this command.
 
 ```bash
 node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
@@ -124,7 +126,9 @@ npm ci
 npm run dev
 ```
 
-Open `http://localhost:5173`. The current frontend provides a system health screen for checking connectivity to the API and database. The submission flow is available through the API.
+Open [Arena](http://localhost:5173). To try the submission flow, create an account, sign in, open a published problem, and submit C++17 source. The detail page shows the problem statement, time and memory limits, and public samples. After submitting, the page polls for the verdict and stops when the submission reaches `FINISHED`.
+
+Return to the problem list to see **Recent submissions**. Use **Refresh** to reload the list and **View result** to open a submission's verdict and first failing test position when applicable. On a fresh database, follow the Problem Authoring steps to publish a problem first.
 
 ## Local Services
 
@@ -151,6 +155,7 @@ Open `http://localhost:5173`. The current frontend provides a system health scre
 | `POST` | `/api/problems/:slug/test-cases` | Register test filenames on a draft as an admin |
 | `POST` | `/api/problems/:slug/publish` | Verify the registered files and publish the draft as an admin |
 | `POST` | `/api/submissions` | Queue a C++17 submission for a published problem as a signed-in user |
+| `GET` | `/api/submissions` | Return the signed-in user's 20 most recent submissions, newest first |
 | `GET` | `/api/submissions/:id` | Return the submission status and verdict to the owner or an admin |
 
 Protected requests use the `arena.sid` cookie. The API stores session data in PostgreSQL and reads the user's current role from the database on protected requests.
@@ -168,13 +173,13 @@ Once published, the problem appears in the public list and its detail page is av
 
 ## Submission Queue
 
-Send `problem_slug` and `source_code` to `POST /api/submissions`. The optional `language` field defaults to `cpp17`. The API associates the submission with the signed-in account and returns `201 Created` with a submission ID and an initial `QUEUED` status. Poll `GET /api/submissions/:id` for the result.
+Send `problem_slug` and `source_code` to `POST /api/submissions`. The optional `language` field defaults to `cpp17`. The API associates the submission with the signed-in account and returns `201 Created` with a submission ID and an initial `QUEUED` status. The browser polls `GET /api/submissions/:id` for that submission's result.
 
 A submission moves through `QUEUED`, `JUDGING`, and `FINISHED`. The worker polls PostgreSQL and claims one job at a time using `FOR UPDATE SKIP LOCKED`. Partial indexes support the claim query and the search for expired leases.
 
 A claim grants a 30-second lease. The worker renews it while judging, and a subsequent poll can recover a job after its lease expires. Arena allows three total attempts. If the final attempt expires, the worker records `SE` for System Error.
 
-Only the worker holding the current, unexpired attempt can save a verdict. PostgreSQL saves the final verdict and the per-test results in one statement. The public result endpoint returns the overall status and verdict, including the first failing test position when applicable.
+Only the worker holding the current, unexpired attempt can save a verdict. PostgreSQL saves the final verdict and the per-test results in one statement. The authenticated result endpoint returns the overall status and verdict, including the first failing test position when applicable.
 
 ## Running the C++ Judge Directly
 
@@ -221,6 +226,21 @@ node --test .\judge-worker\tests\verdict.test.mjs
 
 The verdict unit tests cover execution failure mapping, token comparison, and precedence when a failed run produces matching output. They run without Docker.
 
+Run the frontend lint and production-build checks from the repository root.
+
+```powershell
+npm --prefix frontend run lint
+npm --prefix frontend run build
+```
+
+To preview the compiled frontend, stop the Vite development server and keep the API running. Start the preview on the origin configured in `FRONTEND_URL`.
+
+```powershell
+npm --prefix frontend run preview -- --host localhost --port 5173 --strictPort
+```
+
+Manual browser checks covered registration, sign-in, session restoration after refresh, sign-out, problem details and samples, code submission, polling that stops at `FINISHED`, and opening results from recent history. The production preview was verified by signing in and viewing a completed `AC` submission in history.
+
 Local API and database checks covered authentication, role and ownership enforcement, problem visibility, duplicate handling, and rejection of publishing when a registered file is missing.
 
 Local Docker and queue checks verified all seven judge verdicts (`AC`, `WA`, `CE`, `RE`, `TLE`, `MLE`, and `OLE`), the authenticated submit-and-poll flow, competing claims, lease renewal, recovery after an abandoned claim, rejection of stale attempts, and atomic persistence of the final verdict and per-test results. `EXPLAIN` confirmed that the claim and recovery queries can use their intended partial indexes.
@@ -233,5 +253,5 @@ Local Docker and queue checks verified all seven judge verdicts (`AC`, `WA`, `CE
 - [x] M04 — Code Execution Engine
 - [x] M05 — Judging and Verdict Engine
 - [x] M06 — Submission Queue and Judge Worker
-- [ ] M07 — Frontend Integration
+- [x] M07 — Frontend Integration
 - [ ] M08 — Testing and Deployment

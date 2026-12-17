@@ -45,3 +45,20 @@ export const getSubmission = async (req, res) => {
 
     return res.status(200).json({ submission: result.rows[0] });
 };
+
+export const listMySubmissions = async (req, res) => {
+    res.set("Cache-Control", "no-store");
+
+    const { rows } = await pool.query(
+        `SELECT s.id, p.slug AS problem_slug, p.title AS problem_title,
+                s.status, s.verdict, s.created_at
+         FROM submissions AS s
+         JOIN problems AS p ON p.id = s.problem_id
+         WHERE s.user_id = $1
+         ORDER BY s.created_at DESC, s.id DESC
+         LIMIT 20`,
+        [req.user.id]
+    );
+
+    return res.status(200).json({ submissions: rows });
+};

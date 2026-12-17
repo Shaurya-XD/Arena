@@ -1,73 +1,216 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import api from "./services/api.js";
+import ProblemDetails from "./ProblemDetails.jsx";
+import LoginForm from "./LoginForm.jsx";
+import RecentSubmissions from "./RecentSubmissions.jsx";
+import RegisterForm from "./RegistrationForm.jsx";
 
 function App() {
-    const [status, setStatus] = useState("Not tested");
-    const [loading, setLoading] = useState(false);
+    const [view, setView] = useState({ status: "loading", problems: [] });
+    const [sessionStatus, setSessionStatus] = useState("checking");
+    const [requestVersion, setRequestVersion] = useState(0);
+    const [selectedSlug, setSelectedSlug] = useState(null);
+    const [user, setUser] = useState(null);
+    const [logoutStatus, setLogoutStatus] = useState("idle");
+    const [authMode, setAuthMode] = useState("login");
 
-    const checkConnection = async () => {
-        setLoading(true);
+    useEffect(() => {
+        const controller = new AbortController();
 
-        try {
-            const response = await api.get("/health/db");
+        const loadProblems = async () => {
+            try {
+                const { data } = await api.get("/problems", {
+                    signal: controller.signal
+                });
 
-            if (response.data.database === "connected") {
-                setStatus("Connected");
-            } else {
-                setStatus("Disconnected");
+                if (!controller.signal.aborted) {
+                    setView({ status: "ready", problems: data.problems });
+                }
+            } catch {
+                if (!controller.signal.aborted) {
+                    setView({ status: "error", problems: [] });
+                }
             }
-        } catch (error) {
-            console.error("Connection failed:", error.message);
-            setStatus("Disconnected");
-        } finally {
-            setLoading(false);
         }
+
+        loadProblems();
+
+        return () => controller.abort();
+    }, [requestVersion]);
+
+    useEffect(() => {
+        const controller = new AbortController();
+
+        async function restoreSession() {
+            try {
+                const { data } = await api.get("/auth/me", {
+                    signal: controller.signal
+                });
+
+                if (controller.signal.aborted) return;
+
+                setUser(data.user);
+                setSessionStatus("ready");
+            } catch (error) {
+                if (controller.signal.aborted) return;
+
+                if (error.response?.status === 401) {
+                    setUser(null);
+                    setSessionStatus("ready");
+                    return;
+                }
+
+                setSessionStatus("error");
+            }
+        }
+
+        restoreSession();
+
+        return () => controller.abort();
+    }, []);
+
+    const retry = () => {
+        setView({ status: "loading", problems: [] });
+        setRequestVersion((version) => version + 1);
     };
 
+    if (selectedSlug !== null) {
+        return (
+            <ProblemDetails
+                key={selectedSlug}
+                slug={selectedSlug}
+                user={user}
+                onBack={() => setSelectedSlug(null)}
+            />
+        );
+    }
+
+    async function logout() {
+        if (logoutStatus === "pending") return;
+
+        setLogoutStatus("pending");
+
+        try {
+            await api.post("/auth/logout");
+            setUser(null);
+            setLogoutStatus("idle");
+        } catch {
+            setLogoutStatus("error");
+        }
+    }
+
     return (
-        <div className="min-h-screen flex flex-col items-center justify-center bg-gray-950 text-white">
+        <main className="min-h-screen bg-gray-950 text-gray-100">
+            <div className="mx-auto max-w-4xl px-5 py-12">
+                <header className="mb-8">
+                    <p className="mb-2 text-sm font-semibold text-emerald-400">
+                        Arena
+                    </p>
+                    <h1 className="text-3xl font-bold tracking-tight">Problems</h1>
+                </header>
 
-            <h1 className="text-5xl font-bold text-emerald-400">
-                Arena
-            </h1>
+                <div className="mb-8">
+                    {sessionStatus === "checking" && (
+                        <p role="status" className="text-sm text-gray-400">
+                            Checking your session…
+                        </p>
+                    )}
 
-            <p className="mt-4 text-lg text-gray-400">
-                Online Judge & Code Execution Platform
-            </p>
+                    {sessionStatus === "error" && (
+                        <p role="alert" className="text-sm text-red-300">
+                            Couldn’t check your session. Refresh to try again.
+                        </p>
+                    )}
 
-            <div className="mt-8 rounded-xl bg-gray-900 p-6 w-80">
+                    {sessionStatus === "ready" && (
+                        user ? (
+                            <div className="flex flex-wrap items-center gap-3">
+                                <p role="status" className="text-sm text-emerald-300">
+                                    Signed in as {user.handle}
+                                </p>
 
-                <h2 className="text-xl font-semibold mb-4">
-                    System Health
-                </h2>
+                                <button
+                                    type="button"
+                                    onClick={logout}
+                                    disabled={logoutStatus === "pending"}
+                                    className="rounded-md border border-gray-700 px-3 py-1.5 text-sm font-medium hover:bg-gray-800 disabled:opacity-50"
+                                >
+                                    {logoutStatus === "pending" ? "Signing out…" : "Sign out"}
+                                </button>
 
-                <p className="text-gray-300">
-                    Frontend: Running
-                </p>
+                                {logoutStatus === "error" && (
+                                    <p role="alert" className="text-sm text-red-300">
+                                        Couldn’t sign out. Try again.
+                                    </p>
+                                )}
+                            </div>
+                        ) : (
+                            <>
+                                {authMode === "register" ? (
+                                    <RegisterForm onRegistered={() => setAuthMode("registered")} />
+                                ) : (
+                                    <>
+                                        {authMode === "registered" && (
+                                            <p role="status" className="mb-3 text-sm text-emerald-300">
+                                                Account created. Sign in to continue.
+                                            </p>
+                                        )}
+                                        <LoginForm onLogin={(signedInUser) => {
+                                            setUser(signedInUser);
+                                            setAuthMode("login");
+                                        }} />
+                                    </>
+                                )}
 
-                <p className="mt-2 text-gray-300">
-                    Backend & Database:{" "}
-                    <span className={
-                        status === "Connected"
-                            ? "text-emerald-400"
-                            : status === "Disconnected"
-                                ? "text-red-400"
-                                : "text-gray-400"
-                    }>
-                        {status}
-                    </span>
-                </p>
+                                <button
+                                    type="button"
+                                    onClick={() => setAuthMode(authMode === "register" ? "login" : "register")}
+                                    className="mt-3 text-sm font-medium text-emerald-400 hover:underline"
+                                >
+                                    {authMode === "register" ? "Back to sign in" : "Create an account"}
+                                </button>
+                            </>
+                        )
+                    )}
+                </div>
 
-                <button
-                    onClick={checkConnection}
-                    disabled={loading}
-                    className="mt-6 w-full rounded-lg bg-emerald-600 px-4 py-2 font-medium hover:bg-emerald-700 disabled:opacity-50"
-                >
-                    {loading ? "Checking..." : "Test Connection"}
-                </button>
+                {view.status === "loading" && (
+                    <p role="status" className="text-gray-400">Loading problems…</p>
+                )}
 
+                {view.status === "error" && (
+                    <div className="rounded-lg border border-gray-800 bg-gray-900 p-5">
+                        <p role="alert">Couldn’t load problems.</p>
+                        <button
+                            type="button"
+                            onClick={retry}
+                            className="mt-3 rounded-md bg-emerald-800 px-4 py-2 font-medium text-white hover:bg-emerald-700"
+                        >
+                            Try again
+                        </button>
+                    </div>
+                )}
+
+                {view.status === "ready" && (
+                    view.problems.length === 0
+                        ? <p className="text-gray-400">No published problems yet.</p>
+                        : <ul className="divide-y divide-gray-800 rounded-lg border border-gray-800 bg-gray-900">
+                            {view.problems.map((problem) => (
+                                <li key={problem.slug}>
+                                    <button
+                                        type="button"
+                                        onClick={() => setSelectedSlug(problem.slug)}
+                                        className="w-full px-5 py-4 text-left font-medium hover:bg-gray-800 focus-visible:outline-2 focus-visible:outline-emerald-400"
+                                    >
+                                        {problem.title}
+                                    </button>
+                                </li>
+                            ))}
+                        </ul>
+                )}
             </div>
-        </div>
+            {user && <RecentSubmissions key={user.id} />}
+        </main>
     );
 }
 
